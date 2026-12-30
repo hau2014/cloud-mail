@@ -779,10 +779,10 @@ const emailService = {
 
 	// 附件已在 Resend 处理器中校验，批量接口为每位收件人构造独立邮件。
 	async sendBatchByResend(resendToken, params) {
-		if (resendToken && resendToken.startsWith('xkeysib-')) {
+		if (resendToken && (resendToken.startsWith('xkeysib-') || resendToken.startsWith('mailjet:'))) {
 			const data = [];
 			for (const address of params.receiveEmail) {
-				const r = await this.sendByBrevo(resendToken, { ...params, receiveEmail: [address] });
+				const r = await this.sendByResend(resendToken, { ...params, receiveEmail: [address] });
 				if (r.error) return r;
 				data.push({ id: r.data.id });
 			}
@@ -878,7 +878,35 @@ const emailService = {
 		return { data: { id: data.messageId } };
 	},
 
+	async sendByMailjet(token, params) {
+		const [, apiKey, secret] = token.split(':');
+		const atts = await this.toResendAttachments(params.attachments);
+		const msg = {
+			From: { Email: params.accountEmail, Name: params.name },
+			To: params.receiveEmail.map(Email => ({ Email })),
+			Subject: params.subject,
+			TextPart: params.text || undefined,
+			HTMLPart: params.html || undefined,
+		};
+		if (params.ccEmail.length > 0) msg.Cc = params.ccEmail.map(Email => ({ Email }));
+		if (params.bccEmail.length > 0) msg.Bcc = params.bccEmail.map(Email => ({ Email }));
+		if (atts.length > 0) msg.Attachments = atts.map(a => ({ Filename: a.filename, ContentType: a.contentType, Base64Content: a.content }));
+		const resp = await fetch('https://api.mailjet.com/v3.1/send', {
+			method: 'POST',
+			headers: { 'Authorization': 'Basic ' + btoa(apiKey + ':' + secret), 'Content-Type': 'application/json' },
+			body: JSON.stringify({ Messages: [msg] })
+		});
+		const data = await resp.json().catch(() => ({}));
+		const m = data.Messages && data.Messages[0];
+		if (!resp.ok || !m || m.Status !== 'success') {
+			const err = m && m.Errors && m.Errors[0] && m.Errors[0].ErrorMessage;
+			return { error: { message: err || data.ErrorMessage || ('Mailjet HTTP ' + resp.status) } };
+		}
+		return { data: { id: String(m.To[0].MessageID) } };
+	},
+
 	async sendByResend(resendToken, params) {
+		if (resendToken && resendToken.startsWith('mailjet:')) return await this.sendByMailjet(resendToken, params);
 		if (resendToken && resendToken.startsWith('xkeysib-')) return await this.sendByBrevo(resendToken, params);
 		const resend = new Resend(resendToken);
 
