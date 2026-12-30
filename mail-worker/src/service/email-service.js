@@ -779,6 +779,15 @@ const emailService = {
 
 	// 附件已在 Resend 处理器中校验，批量接口为每位收件人构造独立邮件。
 	async sendBatchByResend(resendToken, params) {
+		if (resendToken && resendToken.startsWith('xkeysib-')) {
+			const data = [];
+			for (const address of params.receiveEmail) {
+				const r = await this.sendByBrevo(resendToken, { ...params, receiveEmail: [address] });
+				if (r.error) return r;
+				data.push({ id: r.data.id });
+			}
+			return { data: { data } };
+		}
 		const resend = new Resend(resendToken);
 		const sendForm = {
 			from: `${params.name} <${params.accountEmail}>`,
@@ -844,7 +853,33 @@ const emailService = {
 		};
 	},
 
+	async sendByBrevo(apiKey, params) {
+		const atts = await this.toResendAttachments(params.attachments);
+		const body = {
+			sender: { name: params.name, email: params.accountEmail },
+			to: params.receiveEmail.map(email => ({ email })),
+			subject: params.subject,
+			textContent: params.text || undefined,
+			htmlContent: params.html || undefined,
+		};
+		if (params.ccEmail.length > 0) body.cc = params.ccEmail.map(email => ({ email }));
+		if (params.bccEmail.length > 0) body.bcc = params.bccEmail.map(email => ({ email }));
+		if (atts.length > 0) body.attachment = atts.map(a => ({ name: a.filename, content: a.content }));
+		if (params.sendType === 'reply' && params.messageId) {
+			body.headers = { 'in-reply-to': params.messageId, 'references': params.messageId };
+		}
+		const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+			method: 'POST',
+			headers: { 'api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+			body: JSON.stringify(body)
+		});
+		const data = await resp.json().catch(() => ({}));
+		if (!resp.ok) return { error: { message: data.message || ('Brevo HTTP ' + resp.status) } };
+		return { data: { id: data.messageId } };
+	},
+
 	async sendByResend(resendToken, params) {
+		if (resendToken && resendToken.startsWith('xkeysib-')) return await this.sendByBrevo(resendToken, params);
 		const resend = new Resend(resendToken);
 
 		const sendForm = {
